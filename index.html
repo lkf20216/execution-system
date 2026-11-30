@@ -263,6 +263,45 @@ a{color:var(--work);text-decoration:none}
 .gt-bar.hid{opacity:.45}
 .gt-bar.arc{opacity:.5}
 
+/* ---------- 思维导图 ---------- */
+.map-wrap{position:relative;overflow:hidden;background:#fafbfc;height:calc(100vh - 300px);min-height:360px;touch-action:none;cursor:grab}
+.map-wrap.drag{cursor:grabbing}
+.map-canvas{position:absolute;top:0;left:0;transform-origin:0 0;will-change:transform}
+.map-canvas svg{position:absolute;top:0;left:0;overflow:visible;pointer-events:none}
+.map-inner{position:relative}
+.mnode{position:absolute;display:flex;align-items:center;gap:6px;padding:6px 10px;background:#fff;
+  border:1px solid var(--line);border-radius:8px;font-size:12px;line-height:1.3;cursor:pointer;
+  white-space:nowrap;box-shadow:0 1px 2px rgba(21,24,29,.05);transition:box-shadow .15s,border-color .15s}
+.mnode:hover{border-color:#c8cdd6;box-shadow:0 2px 8px rgba(21,24,29,.1)}
+.mnode .bar{position:absolute;left:0;top:0;bottom:0;width:3px;border-radius:8px 0 0 8px}
+.mnode .t{max-width:190px;overflow:hidden;text-overflow:ellipsis;font-weight:500;color:var(--t1)}
+.mnode .pc{flex:none;font-size:10.5px;color:var(--t3);font-variant-numeric:tabular-nums}
+.mnode .dot{flex:none;width:7px;height:7px;border-radius:50%}
+.mnode .dot.done{background:#12b76a}
+.mnode .dot.doing{background:#3b82f6}
+.mnode .dot.late{background:var(--late)}
+.mnode .dot.todo{background:#cbd5e1}
+.mnode.done{border-color:#c7e9d8;background:#f6fdf9}
+.mnode.late{border-color:#f5c6c6}
+.mnode.root{border-color:#c8cdd6;background:#fff;font-size:13px;font-weight:600;padding:8px 12px}
+.mnode.root .t{max-width:220px;font-weight:600}
+.mnode.l1{border-left-width:0}
+.mnode .fold{flex:none;width:16px;height:16px;border-radius:4px;border:1px solid var(--line);
+  display:flex;align-items:center;justify-content:center;background:#fff;font-size:10px;color:var(--t2);
+  font-weight:700;line-height:1;margin-left:2px}
+.mnode .fold:hover{border-color:#a9b1be;background:#f6f7f9}
+.mnode.hid{opacity:.4}
+
+@media(max-width:640px){
+  .map-wrap{height:calc(100vh - 268px);min-height:300px}
+  .mnode{padding:5px 8px;font-size:11.5px;border-radius:7px}
+  .mnode .t{max-width:120px}
+  .mnode.root{font-size:12px;padding:6px 10px}
+  .mnode.root .t{max-width:140px}
+  .mnode .pc{font-size:10px}
+  .mnode .fold{width:20px;height:20px}
+}
+
 /* ---------- 复盘 ---------- */
 .dims{display:grid;gap:10px;padding:12px 14px}
 .dim{display:flex;align-items:center;gap:10px}
@@ -490,6 +529,7 @@ a{color:var(--work);text-decoration:none}
     <nav class="tabs" id="tabs">
       <button class="tab on" data-v="today">今天 <span class="cnt" id="tabToday">0</span></button>
       <button class="tab" data-v="tree">目标树</button>
+      <button class="tab" data-v="map">导图</button>
       <button class="tab" data-v="time">时间轴</button>
       <button class="tab" data-v="review">复盘</button>
     </nav>
@@ -544,6 +584,26 @@ a{color:var(--work);text-decoration:none}
         <span class="sub" id="gtInfo" style="margin-left:auto"></span>
       </div>
       <div class="gt-scroll" id="gtScroll"><div class="gt" id="gtBody"></div></div>
+    </div>
+  </section>
+
+  <!-- ===== 思维导图 ===== -->
+  <section class="view" id="v-map">
+    <div class="blk">
+      <div class="tools">
+        <div class="chips" id="mapChips"></div>
+      </div>
+      <div class="tools" style="border-top:1px solid var(--line2)">
+        <button class="btn sm" id="mapOut">－</button>
+        <span class="sub" id="mapZoom">100%</span>
+        <button class="btn sm" id="mapIn">＋</button>
+        <button class="btn sm" id="mapFit">适应</button>
+        <button class="btn sm" id="mapFold">折叠全部</button>
+        <span class="sub" id="mapInfo" style="margin-left:auto"></span>
+      </div>
+      <div class="map-wrap" id="mapWrap">
+        <div class="map-canvas" id="mapCanvas"></div>
+      </div>
     </div>
   </section>
 
@@ -1287,6 +1347,289 @@ function treeMenu(x, y, id){
   showMenu({getBoundingClientRect:function(){ return {left:x, top:y, bottom:y}; }}, items);
 }
 
+/* ---------------- 渲染：思维导图 ---------------- */
+var MAP = {zoom:1, panX:0, panY:0, folded:{}, bound:false};
+
+var MAP_W = 150;        // 节点宽度基准
+var MAP_H = 30;         // 节点高度
+var MAP_GAPY = 12;      // 同层垂直间距
+var MAP_GAPX = 60;      // 层间水平间距
+
+function mapNodeW(n){
+  if(n.virtual) return 130;
+  if((n.level||1) <= 1) return 170;
+  return MAP_W;
+}
+function mapTitle(n){
+  var t = String(n.title||"");
+  return t.length > 16 ? t.slice(0,16)+"…" : t;
+}
+
+/* 递归计算每个节点的 y 与子树高度 */
+function mapLayout(){
+  var root = {id:"__root__", title:"我的目标", children: state.data.filter(visible), virtual:true, level:0};
+  var cursorY = 0;
+  var nodes = [];
+
+  (function place(n, depth){
+    n._depth = depth;
+    n._kids = (n.children||[]).filter(visible);
+    var folded = n.virtual ? false : !!MAP.folded[n.id];
+    var kidsToShow = folded ? [] : n._kids;
+
+    if(!kidsToShow.length){
+      n._h = MAP_H;
+      n._y = cursorY;
+      cursorY += MAP_H + MAP_GAPY;
+    } else {
+      for(var i=0;i<kidsToShow.length;i++) place(kidsToShow[i], depth+1);
+      var first = kidsToShow[0], last = kidsToShow[kidsToShow.length-1];
+      n._h = (last._y + last._h) - first._y;
+      n._y = first._y + (n._h - MAP_H)/2;
+    }
+    n._folded = folded;
+    n._shownKids = kidsToShow;
+    nodes.push(n);
+  })(root, 0);
+
+  // 计算 x：按深度累加
+  var depthX = [0];
+  var maxDepth = 0;
+  nodes.forEach(function(n){ if(n._depth > maxDepth) maxDepth = n._depth; });
+  for(var d=1; d<=maxDepth; d++){
+    var prevW = 0;
+    nodes.forEach(function(n){ if(n._depth === d-1){ var w = mapNodeW(n); if(w > prevW) prevW = w; } });
+    depthX[d] = depthX[d-1] + prevW + MAP_GAPX;
+  }
+
+  var maxX = 0, maxY = 0;
+  nodes.forEach(function(n){
+    n._x = depthX[n._depth];
+    var nx = n._x + mapNodeW(n);
+    if(nx > maxX) maxX = nx;
+    if(n._y + MAP_H > maxY) maxY = n._y + MAP_H;
+  });
+
+  return {root:root, nodes:nodes, w:maxX, h:maxY};
+}
+
+function renderMap(){
+  // 维度筛选 chips
+  var counts = {};
+  walk(state.data, function(n){ if(n.dim) counts[n.dim]=(counts[n.dim]||0)+1; });
+  var chips = '<button class="chip '+(state.dim==="全部"?"on":"")+'" data-dim="全部">全部</button>';
+  DIMS.forEach(function(d){
+    chips += '<button class="chip '+(state.dim===d?"on":"")+'" data-dim="'+d+'">'+d+
+      (counts[d]?'<span class="c">'+counts[d]+'</span>':'')+'</button>';
+  });
+  document.getElementById("mapChips").innerHTML = chips;
+
+  var L = mapLayout();
+  var canvas = document.getElementById("mapCanvas");
+  var inner = document.getElementById("mapInner");
+
+  // 画连线
+  var paths = "";
+  L.nodes.forEach(function(n){
+    if(!n._shownKids) return;
+    n._shownKids.forEach(function(k){
+      var x1 = n._x + mapNodeW(n), y1 = n._y + MAP_H/2;
+      var x2 = k._x, y2 = k._y + MAP_H/2;
+      var mx = (x1 + x2) / 2;
+      var dim = k.dim || (pathOf(k.id)[0]||{}).dim || "";
+      var col = DIM_COLOR[dim] || "#c3cad6";
+      paths += '<path d="M'+x1+','+y1+' C'+mx+','+y1+' '+mx+','+y2+' '+x2+','+y2+
+               '" fill="none" stroke="'+col+'" stroke-width="1.6" opacity=".5"/>';
+    });
+  });
+
+  var html = '<svg width="'+(L.w+40)+'" height="'+(L.h+40)+'">'+paths+'</svg>';
+
+  L.nodes.forEach(function(n){
+    var st = n.virtual ? null : nodeStats(n);
+    var dim = n.dim || (n.virtual ? "" : ((pathOf(n.id)[0]||{}).dim || ""));
+    var color = DIM_COLOR[dim] || "#94a3b8";
+    var stt = n.virtual ? "" : statusOf(n);
+    var cls = "mnode";
+    if(n.virtual) cls += " root";
+    else {
+      if((n.level||1) <= 1) cls += " l1";
+      if(st.pct >= 100) cls += " done";
+      if(stt === "late") cls += " late";
+      if(n.hidden) cls += " hid";
+    }
+    var foldBtn = "";
+    if(n._kids && n._kids.length){
+      var isFolded = n._folded;
+      if(n.virtual){
+        // 所有 L1 都折叠时，根显示为「展开」状态
+        isFolded = n._kids.every(function(k){ return !!MAP.folded[k.id]; });
+      }
+      foldBtn = '<span class="fold" data-fold="'+n.id+'">'+(isFolded?"+":"−")+'</span>';
+    }
+    html += '<div class="'+cls+'" style="left:'+n._x+'px;top:'+n._y+'px;width:'+mapNodeW(n)+'px;height:'+MAP_H+'px" '+
+            'data-mid="'+n.id+'" data-depth="'+n._depth+'">'+
+            (n.virtual?'':'<i class="bar" style="background:'+color+'"></i>')+
+            '<span class="dot '+stt+'"></span>'+
+            '<span class="t">'+esc(mapTitle(n))+'</span>'+
+            (n.virtual?'':'<span class="pc">'+st.pct+'%</span>')+
+            foldBtn+
+            '</div>';
+  });
+
+  canvas.innerHTML = '<div class="map-inner" id="mapInner" style="width:'+(L.w+20)+'px;height:'+(L.h+20)+'px">'+html+'</div>';
+
+  var shown = L.nodes.length - 1;
+  document.getElementById("mapInfo").textContent = shown + " 个节点";
+  bindMap();
+  applyMapTransform();
+
+  if(!MAP.bound){ bindMapPan(); MAP.bound = true; }
+  return L;
+}
+
+function applyMapTransform(){
+  var c = document.getElementById("mapCanvas");
+  if(!c) return;
+  c.style.transform = "translate("+MAP.panX+"px,"+MAP.panY+"px) scale("+MAP.zoom+")";
+  var zl = document.getElementById("mapZoom");
+  if(zl) zl.textContent = Math.round(MAP.zoom*100) + "%";
+}
+
+function mapFit(){
+  var wrap = document.getElementById("mapWrap");
+  var inner = document.getElementById("mapInner");
+  if(!wrap || !inner) return;
+  var ww = wrap.clientWidth, wh = wrap.clientHeight;
+  var iw = inner.offsetWidth, ih = inner.offsetHeight;
+  if(!iw || !ih) return;
+  var z = Math.min((ww-24)/iw, (wh-24)/ih, 1.2);
+  z = clamp(z, 0.25, 1.5);
+  MAP.zoom = z;
+  MAP.panX = Math.max(12, (ww - iw*z)/2);
+  MAP.panY = Math.max(12, (wh - ih*z)/2);
+  if(iw*z < ww) { /* 居中已处理 */ }
+  applyMapTransform();
+}
+
+function bindMap(){
+  document.querySelectorAll("#mapCanvas .mnode").forEach(function(el){
+    el.addEventListener("click", function(e){
+      var fold = e.target.closest("[data-fold]");
+      if(fold){
+        e.stopPropagation();
+        var fid = fold.getAttribute("data-fold");
+        if(fid === "__root__"){
+          // 虚拟根：整体折叠 / 展开所有 L1
+          var anyOpen = state.data.some(function(n){ return !MAP.folded[n.id]; });
+          state.data.forEach(function(n){
+            if(anyOpen) MAP.folded[n.id] = true;
+            else delete MAP.folded[n.id];
+          });
+        } else {
+          MAP.folded[fid] = !MAP.folded[fid];
+        }
+        renderMap();
+        return;
+      }
+      var mid = el.getAttribute("data-mid");
+      if(mid === "__root__") return;
+      openDrawer(mid);
+    });
+  });
+}
+
+function bindMapPan(){
+  var wrap = document.getElementById("mapWrap");
+  if(!wrap) return;
+  var dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+
+  wrap.addEventListener("pointerdown", function(e){
+    if(e.target.closest(".mnode")) return;
+    dragging = true;
+    wrap.classList.add("drag");
+    sx = e.clientX; sy = e.clientY; ox = MAP.panX; oy = MAP.panY;
+    wrap.setPointerCapture(e.pointerId);
+  });
+  wrap.addEventListener("pointermove", function(e){
+    if(!dragging) return;
+    MAP.panX = ox + (e.clientX - sx);
+    MAP.panY = oy + (e.clientY - sy);
+    applyMapTransform();
+  });
+  function end(e){
+    if(!dragging) return;
+    dragging = false;
+    wrap.classList.remove("drag");
+    try{ wrap.releasePointerCapture(e.pointerId); }catch(err){}
+  }
+  wrap.addEventListener("pointerup", end);
+  wrap.addEventListener("pointercancel", end);
+
+  // 滚轮缩放（Ctrl/⌘ 或直接）
+  wrap.addEventListener("wheel", function(e){
+    if(Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
+    e.preventDefault();
+    var rect = wrap.getBoundingClientRect();
+    var mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    var old = MAP.zoom;
+    var factor = e.deltaY < 0 ? 1.12 : 1/1.12;
+    var nz = clamp(old * factor, 0.25, 2.2);
+    // 以鼠标位置为锚点
+    MAP.panX = mx - (mx - MAP.panX) * (nz/old);
+    MAP.panY = my - (my - MAP.panY) * (nz/old);
+    MAP.zoom = nz;
+    applyMapTransform();
+  }, {passive:false});
+
+  // 双指缩放
+  var pts = {};
+  wrap.addEventListener("pointerdown", function(e){ pts[e.pointerId] = {x:e.clientX, y:e.clientY}; });
+  wrap.addEventListener("pointermove", function(e){
+    if(!pts[e.pointerId]) return;
+    var ids = Object.keys(pts);
+    if(ids.length !== 2) { pts[e.pointerId] = {x:e.clientX, y:e.clientY}; return; }
+    var a = pts[ids[0]], b = pts[ids[1]];
+    var before = Math.hypot(a.x-b.x, a.y-b.y);
+    pts[e.pointerId] = {x:e.clientX, y:e.clientY};
+    var na = pts[ids[0]], nb = pts[ids[1]];
+    var after = Math.hypot(na.x-nb.x, na.y-nb.y);
+    if(before > 0){
+      var nz = clamp(MAP.zoom * (after/before), 0.25, 2.2);
+      MAP.zoom = nz;
+      applyMapTransform();
+    }
+  });
+  wrap.addEventListener("pointerup", function(e){ delete pts[e.pointerId]; });
+  wrap.addEventListener("pointercancel", function(e){ delete pts[e.pointerId]; });
+}
+
+function bindMapTools(){
+  var zi = document.getElementById("mapIn"), zo = document.getElementById("mapOut");
+  var fit = document.getElementById("mapFit"), fold = document.getElementById("mapFold");
+  if(zi) zi.onclick = function(){
+    MAP.zoom = clamp(MAP.zoom*1.2, 0.25, 2.2); applyMapTransform();
+  };
+  if(zo) zo.onclick = function(){
+    MAP.zoom = clamp(MAP.zoom/1.2, 0.25, 2.2); applyMapTransform();
+  };
+  if(fit) fit.onclick = function(){ mapFit(); };
+  if(fold) fold.onclick = function(){
+    // 开关：有任意展开则全部折叠，否则全部展开
+    var anyOpen = state.data.some(function(n){ return !MAP.folded[n.id]; });
+    MAP.folded = {};
+    if(anyOpen){
+      walk(state.data, function(n){
+        if(n.children && n.children.length) MAP.folded[n.id] = true;
+      });
+    }
+    // 全部展开时 MAP.folded 为空对象，即为全展开
+    fold.textContent = anyOpen ? "展开全部" : "折叠全部";
+    renderMap();
+    mapFit();
+  };
+}
+
 /* ---------------- 渲染：时间轴 ---------------- */
 function renderGantt(){
   var t = today();
@@ -1706,11 +2049,23 @@ function bindUI(){
       document.querySelectorAll(".view").forEach(function(v){ v.classList.remove("on"); });
       document.getElementById("v-"+state.view).classList.add("on");
       renderAll();
+      // 导图首次进入时自适应铺满
+      if(state.view === "map"){
+        setTimeout(function(){ mapFit(); }, 30);
+      }
       window.scrollTo({top:0, behavior:"instant"});
     };
   });
 
   document.addEventListener("click", function(e){
+    // 维度筛选（目标树 / 导图共用）
+    var dm = e.target.closest("[data-dim]");
+    if(dm){
+      state.dim = dm.getAttribute("data-dim");
+      if(state.view === "map"){ renderMap(); mapFit(); }
+      else renderTree();
+      return;
+    }
     var ck = e.target.closest("[data-ck]");
     if(ck){
       var id = ck.getAttribute("data-ck");
@@ -1758,6 +2113,7 @@ function bindUI(){
   });
   document.getElementById("gtLevel").onchange = function(){ state.gtLevel=+this.value; renderGantt(); };
   document.getElementById("gtHidden").onchange = function(){ state.gtHidden=this.checked; renderGantt(); };
+  bindMapTools();
   document.getElementById("btnToday").onclick = function(){ renderGantt(); 
     setTimeout(function(){ var el=document.querySelector(".gt-col.scale.today"); if(el) el.scrollIntoView({inline:"center",block:"nearest"}); }, 30);
   };
@@ -1818,7 +2174,10 @@ function bindUI(){
     if(Math.abs(window.innerWidth - lastW) < 40) return;
     lastW = window.innerWidth;
     clearTimeout(rzT);
-    rzT = setTimeout(function(){ if(state.view==="time") renderGantt(); }, 160);
+    rzT = setTimeout(function(){
+      if(state.view==="time") renderGantt();
+      if(state.view==="map"){ renderMap(); mapFit(); }
+    }, 160);
   });
 }
 
@@ -1876,6 +2235,7 @@ function renderAll(){
   renderHeader();
   if(state.view==="today") renderTodayTab();
   if(state.view==="tree") renderTree();
+  if(state.view==="map") renderMap();
   if(state.view==="time") renderGantt();
   if(state.view==="review"){ renderReview(); renderCloudPanel(); }
 }
