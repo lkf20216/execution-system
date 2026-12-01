@@ -186,6 +186,39 @@ a{color:var(--work);text-decoration:none}
 .chev svg{width:9px;height:9px;fill:currentColor}
 .node.open>.row .chev{transform:rotate(90deg)}
 .chev.leaf{visibility:hidden}
+
+/* 行首完成按钮：触控区 32x32，视觉圆环 18px */
+.ckn{
+  flex:none;width:32px;height:32px;margin:-6px 2px -6px -4px;
+  display:flex;align-items:center;justify-content:center;
+  background:none;border:0;padding:0;cursor:pointer;position:relative;
+}
+.ckn::before{
+  content:"";width:18px;height:18px;border-radius:50%;
+  border:1.8px solid #c9cfda;background:#fff;
+  transition:border-color .15s,background .15s,box-shadow .15s;
+}
+.ckn:hover::before{border-color:#8b94a6;box-shadow:0 0 0 4px rgba(21,24,29,.05)}
+.ckn:active::before{transform:scale(.92)}
+.ckn::after{
+  content:"";position:absolute;left:50%;top:50%;width:9px;height:5px;
+  border-left:2px solid #fff;border-bottom:2px solid #fff;border-radius:1px;
+  transform:translate(-50%,-62%) rotate(-45deg) scale(.4);
+  opacity:0;transition:opacity .12s,transform .12s;
+}
+/* 已完成：实心填充 + 对勾 */
+.ckn.on::before{background:var(--done);border-color:var(--done)}
+.ckn.on::after{opacity:1;transform:translate(-50%,-62%) rotate(-45deg) scale(1)}
+.ckn.on:hover::before{border-color:var(--done);box-shadow:0 0 0 4px rgba(18,183,106,.14)}
+/* 部分完成：圆环内显示半填充 */
+.ckn.part::before{
+  border-color:var(--done);
+  background:linear-gradient(to top, var(--done) var(--fill,50%), #fff var(--fill,50%));
+}
+.node.done>.row .ckn::before{background:var(--done);border-color:var(--done)}
+.node.done>.row .ckn::after{opacity:1;transform:translate(-50%,-62%) rotate(-45deg) scale(1)}
+.node.done>.row .ckn.part::before{background:var(--done);border-color:var(--done)}
+
 .rail{flex:none;width:3px;height:20px;border-radius:2px;background:#e3e7ee}
 .node.d1>.row .rail{width:4px;height:24px}
 .node.done>.row .rail{background:var(--done)}
@@ -1285,6 +1318,9 @@ function renderNodes(nodes, depth){
 
     out += '<div class="node d'+d+(open?' open':'')+(st.pct>=100?' done':'')+(n.hidden?' hid':'')+'" data-node="'+n.id+'">';
     out += '<div class="row">';
+    out += '<button class="ckn'+(st.pct>=100?' on':(st.pct>0?' part':''))+'" '+
+           'data-ck="'+n.id+'" '+(st.pct>0&&st.pct<100?'style="--fill:'+st.pct+'%" ':'')+
+           'title="'+(st.pct>=100?"标记未完成":"标记完成")+'" aria-label="'+(st.pct>=100?"标记未完成":"标记完成")+'"></button>';
     out += '<span class="chev'+(kids.length?'':' leaf')+'"><svg viewBox="0 0 8 8"><path d="M2 0l4 4-4 4z"/></svg></span>';
     out += '<span class="rail" style="background:'+color+'"></span>';
     out += '<span class="lvt">L'+d+'</span>';
@@ -1308,6 +1344,8 @@ function bindTree(){
     row.addEventListener("click", function(e){
       var nodeEl = row.parentElement;
       var id = nodeEl.getAttribute("data-node");
+      // 行首完成按钮：交给全局处理器，不打开抽屉
+      if(e.target.closest(".ckn")) return;
       if(e.target.closest(".chev")){
         var cur = nodeEl.classList.contains("open");
         state.expand[id] = !cur;
